@@ -8,7 +8,20 @@ MAX_SUBJECT_LEN = 72
 _MAX_BODY_LINES = 8
 _MAX_BODY_CHARS = 500
 
-_TYPES = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert"
+COMMIT_TYPES = (
+    "feat",
+    "fix",
+    "docs",
+    "style",
+    "refactor",
+    "perf",
+    "test",
+    "build",
+    "ci",
+    "chore",
+    "revert",
+)
+_TYPES = "|".join(COMMIT_TYPES)
 _SUBJECT = re.compile(
     rf"^(?P<type>{_TYPES})(?P<scope>\([^)\n]+\))?(?P<bang>!)?:\s*(?P<subject>.+)$",
     re.IGNORECASE,
@@ -17,11 +30,19 @@ _SUBJECT = re.compile(
 FALLBACK_SUBJECT = "chore: update files"
 
 
-def clean_message(raw: str) -> str | None:
+def clean_message(
+    raw: str,
+    *,
+    no_body: bool = False,
+    commit_type: str | None = None,
+    scope: str | None = None,
+) -> str | None:
     """Return a normalized message, or None when the model output is not usable.
 
     Fences and wrapping quotes are removed, the subject line is forced to
     ``MAX_SUBJECT_LEN`` characters, and a blank line separates the body.
+    ``commit_type`` and ``scope`` replace the type and scope on that line.
+    ``no_body`` keeps the subject line only.
     """
     if not raw or not raw.strip():
         return None
@@ -38,13 +59,15 @@ def clean_message(raw: str) -> str | None:
         candidate = line.strip()
         if candidate.startswith(("- ", "* ")):
             candidate = candidate[2:].strip()
-        normalized = normalize_subject(candidate)
+        normalized = normalize_subject(candidate, commit_type=commit_type, scope=scope)
         if normalized is not None:
             start = index
             subject = normalized
             break
     if subject is None or start is None:
         return None
+    if no_body:
+        return f"{subject}\n"
 
     body_lines: list[str] = []
     for line in lines[start + 1 :]:
@@ -61,39 +84,94 @@ def clean_message(raw: str) -> str | None:
     return f"{subject}\n"
 
 
-def fallback_message(paths: list[str] | tuple[str, ...]) -> str:
+def fallback_message(
+    paths: list[str] | tuple[str, ...],
+    *,
+    no_body: bool = False,
+    commit_type: str | None = None,
+    scope: str | None = None,
+) -> str:
     """Plain message used only when the model returns nothing usable."""
-    if not paths:
-        return FALLBACK_SUBJECT + "\n"
+    subject = _fallback_subject(commit_type, scope)
+    if no_body or not paths:
+        return subject + "\n"
     shown = list(paths[:5])
     extra = len(paths) - len(shown)
     listing = ", ".join(shown)
     if extra:
         listing += f", and {extra} more"
-    return f"{FALLBACK_SUBJECT}\n\nUpdate {listing}.\n"
+    return f"{subject}\n\nUpdate {listing}.\n"
 
 
-def normalize_subject(line: str) -> str | None:
+def normalize_subject(
+    line: str,
+    *,
+    commit_type: str | None = None,
+    scope: str | None = None,
+) -> str | None:
     """Normalize one subject line, or return None if it is not conventional."""
     text = strip_wrapping_quotes(line.strip().strip("`").strip())
     match = _SUBJECT.match(text)
     if match is None:
         return None
-    type_name = match.group("type").lower()
-    scope = match.group("scope") or ""
+    if commit_type is not None:
+        type_name = commit_type.strip().lower()
+    else:
+        type_name = match.group("type").lower()
+    forced_scope = scope is not None and bool(scope.strip())
+    if forced_scope:
+        scope_text = f"({scope.strip()})"
+    else:
+        scope_text = match.group("scope") or ""
     bang = match.group("bang") or ""
     subject = re.sub(r"\s+", " ", match.group("subject").strip())
     if subject.endswith(".") and not subject.endswith(".."):
         subject = subject[:-1].rstrip()
     if not subject or re.search(r"\w", subject) is None:
         return None
-    prefix = f"{type_name}{scope}{bang}: "
-    if len(prefix) >= MAX_SUBJECT_LEN - 1:
-        prefix = f"{type_name}{bang}: "
+    prefix = _subject_prefix(type_name, scope_text, bang, force_scope=forced_scope)
+    if prefix is None:
+        return None
     fitted = fit_subject_line(prefix, subject)
     if len(fitted) > MAX_SUBJECT_LEN or ": " not in fitted:
         return None
     return fitted
+
+
+def _fallback_subject(commit_type: str | None, scope: str | None) -> str:
+    scope_text = f"({scope.strip()})" if scope is not None and scope.strip() else ""
+    if commit_type is None and not scope_text:
+        return FALLBACK_SUBJECT
+    type_name = commit_type.strip().lower() if commit_type is not None else "chore"
+    prefix = _subject_prefix(type_name, scope_text, "", force_scope=bool(scope_text))
+    if prefix is None:
+        prefix = f"{type_name}: "
+    return fit_subject_line(prefix, "update files")
+
+
+def _subject_prefix(
+    type_name: str,
+    scope_text: str,
+    bang: str,
+    *,
+    force_scope: bool,
+) -> str | None:
+    """Build a ``type(scope)!: `` prefix that leaves room for a subject.
+
+    A model-provided scope that does not fit is dropped. A requested scope is
+    kept, dropping a breaking-change marker first when that is what makes the
+    line fit. Return None when a requested scope cannot fit in the limit.
+    """
+    prefix = f"{type_name}{scope_text}{bang}: "
+    if len(prefix) < MAX_SUBJECT_LEN - 1:
+        return prefix
+    if force_scope and bang:
+        without_bang = f"{type_name}{scope_text}: "
+        if len(without_bang) < MAX_SUBJECT_LEN - 1:
+            return without_bang
+    if not force_scope:
+        return f"{type_name}{bang}: "
+    return None
 
 
 def fit_subject_line(prefix: str, subject: str) -> str:

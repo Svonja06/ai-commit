@@ -9,9 +9,9 @@ import sys
 from pathlib import Path
 
 from ai_commit.errors import AiCommitError
-from ai_commit.message import clean_message, fallback_message
+from ai_commit.message import COMMIT_TYPES, MAX_SUBJECT_LEN, clean_message, fallback_message
 from ai_commit.ollama import DEFAULT_HOST, DEFAULT_MODEL, DEFAULT_TIMEOUT, chat, normalize_host
-from ai_commit.prompt import SYSTEM_PROMPT, build_user_prompt, format_dry_run
+from ai_commit.prompt import build_system_prompt, build_user_prompt, format_dry_run
 from ai_commit.repository import commit_index, ensure_repository
 from ai_commit.staged import DEFAULT_MAX_CHARS, prepare_diff
 
@@ -38,6 +38,30 @@ def build_parser() -> argparse.ArgumentParser:
         "-y",
         action="store_true",
         help="Skip the confirmation prompt used by --commit.",
+    )
+    parser.add_argument(
+        "--hint",
+        default=None,
+        metavar="TEXT",
+        help="Extra context for the model, included before the diff.",
+    )
+    parser.add_argument(
+        "--no-body",
+        action="store_true",
+        help="Request a single-line subject and drop any body.",
+    )
+    parser.add_argument(
+        "--type",
+        default=None,
+        help=(
+            "Require a Conventional Commits type "
+            "(feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert)."
+        ),
+    )
+    parser.add_argument(
+        "--scope",
+        default=None,
+        help="Require a Conventional Commits scope.",
     )
     parser.add_argument(
         "--model",
@@ -98,31 +122,56 @@ def main(argv: list[str] | None = None) -> int:
 def run(args: argparse.Namespace) -> int:
     if args.dry_run and args.commit:
         raise AiCommitError("Use either --dry-run or --commit, not both.")
+    hint = _resolve_hint(args.hint)
+    commit_type = _resolve_type(args.type)
+    scope = _resolve_scope(args.scope, commit_type=commit_type)
     model = _resolve_model(args.model)
     host = normalize_host(_resolve_host(args.host))
     max_chars = _resolve_max_chars(args.max_chars)
     timeout = _resolve_timeout(args.timeout)
     repo = ensure_repository(Path(args.cwd) if args.cwd is not None else Path.cwd())
     prepared = prepare_diff(repo, max_chars=max_chars)
-    user_prompt = build_user_prompt(prepared)
+    system_prompt = build_system_prompt(
+        no_body=args.no_body,
+        commit_type=commit_type,
+        scope=scope,
+    )
+    user_prompt = build_user_prompt(prepared, hint=hint)
     if args.dry_run:
-        sys.stdout.write(format_dry_run(model=model, host=host, user_prompt=user_prompt))
+        sys.stdout.write(
+            format_dry_run(
+                model=model,
+                host=host,
+                user_prompt=user_prompt,
+                system_prompt=system_prompt,
+            )
+        )
         return 0
 
     raw = chat(
         host=host,
         model=model,
-        system=SYSTEM_PROMPT,
+        system=system_prompt,
         user=user_prompt,
         timeout=timeout,
     )
-    message = clean_message(raw)
+    message = clean_message(
+        raw,
+        no_body=args.no_body,
+        commit_type=commit_type,
+        scope=scope,
+    )
     if message is None:
         print(
             "ai-commit: model output was not usable; using a fallback message.",
             file=sys.stderr,
         )
-        message = fallback_message(prepared.paths)
+        message = fallback_message(
+            prepared.paths,
+            no_body=args.no_body,
+            commit_type=commit_type,
+            scope=scope,
+        )
     _write_stdout(message)
     if not args.commit:
         return 0
@@ -149,6 +198,42 @@ def _confirmed(assume_yes: bool) -> bool:
             "Refusing to commit without confirmation. Pass --yes to commit."
         ) from exc
     return answer.strip().lower() in {"y", "yes"}
+
+
+def _resolve_hint(flag: str | None) -> str | None:
+    if flag is None:
+        return None
+    text = flag.strip()
+    if not text:
+        raise AiCommitError("--hint must not be empty or whitespace.")
+    return text
+
+
+def _resolve_type(flag: str | None) -> str | None:
+    if flag is None:
+        return None
+    text = flag.strip().lower()
+    if text not in COMMIT_TYPES:
+        allowed = ", ".join(COMMIT_TYPES)
+        raise AiCommitError(f"--type must be one of {allowed}, got {flag!r}.")
+    return text
+
+
+def _resolve_scope(flag: str | None, *, commit_type: str | None) -> str | None:
+    if flag is None:
+        return None
+    text = flag.strip()
+    if not text:
+        raise AiCommitError("--scope must not be empty or whitespace.")
+    if "(" in text or ")" in text or "\n" in text or "\r" in text:
+        raise AiCommitError("--scope must not contain parentheses or newlines.")
+    type_name = commit_type if commit_type is not None else max(COMMIT_TYPES, key=len)
+    prefix = f"{type_name}({text})!: "
+    if len(prefix) >= MAX_SUBJECT_LEN - 1:
+        raise AiCommitError(
+            f"--scope is too long to keep the subject within {MAX_SUBJECT_LEN} characters."
+        )
+    return text
 
 
 def _resolve_model(flag: str | None) -> str:

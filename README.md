@@ -79,6 +79,17 @@ ai-commit --commit
 ai-commit --commit --yes
 ```
 
+Steer the draft from the CLI:
+
+```bash
+ai-commit --hint "callers need a bounded wait"
+ai-commit --type fix --scope cli
+ai-commit --no-body
+ai-commit --type feat --scope cli --no-body --hint "scripted commits need a subject only"
+```
+
+`--hint` adds a context section before the diff. `--type` and `--scope` require that Conventional Commits type and scope on the subject line. `--no-body` asks for the subject only. A blank hint is rejected. `--type` must be one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, or `revert` (case does not matter). A scope must be non-empty after trimming and must not contain parentheses or newlines. A scope that cannot fit in the 72-character subject is rejected.
+
 `--commit` runs `git commit -F -` with the message on stdin.
 
 | Flag | Meaning |
@@ -86,6 +97,10 @@ ai-commit --commit --yes
 | `--dry-run` | Print the prompt and diff summary. Do not call Ollama. |
 | `--commit` | Commit after a `y/N` confirmation. |
 | `--yes`, `-y` | Skip that confirmation. |
+| `--hint TEXT` | Extra context for the model, placed before the diff. |
+| `--no-body` | Ask for a subject line only, and drop any body. |
+| `--type TYPE` | Require one Conventional Commits type. |
+| `--scope SCOPE` | Require a Conventional Commits scope. |
 | `--model` | Ollama model name. |
 | `--host` | Ollama base URL. |
 | `--max-chars` | Maximum characters of textual diff to send. |
@@ -94,7 +109,7 @@ ai-commit --commit --yes
 
 Large textual diffs are cut to `--max-chars` (default 12000) and the prompt says how much was omitted. Lockfiles (`package-lock.json`, `go.sum`, `*.lock`, and similar) and binary files are summarized with their path and, for lockfiles, the added and deleted line counts. Their full contents are left out of the prompt.
 
-The model reply is cleaned before it is printed: code fences and wrapping quotes come off, and the subject line is limited to 72 characters. If the reply has no usable conventional subject, ai-commit prints `chore: update files` and says so on stderr.
+The model reply is cleaned before it is printed: code fences and wrapping quotes come off, and the subject line is limited to 72 characters. `--type` and `--scope` replace the type and scope on that line. `--no-body` leaves the subject only. If the reply has no usable conventional subject, ai-commit prints `chore: update files` (using `--type` and `--scope` when those flags are set) and says so on stderr. With `--no-body`, that fallback is a single line.
 
 The process exits with a non-zero status, and a short message on stderr, when the directory is not a git repository, nothing is staged, Ollama cannot be reached, the request times out, or the model is missing.
 

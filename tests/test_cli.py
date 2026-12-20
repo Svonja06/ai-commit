@@ -41,6 +41,10 @@ def test_module_help(tmp_path: Path) -> None:
     assert "--dry-run" in result.stdout
     assert "--commit" in result.stdout
     assert "--model" in result.stdout
+    assert "--hint" in result.stdout
+    assert "--no-body" in result.stdout
+    assert "--type" in result.stdout
+    assert "--scope" in result.stdout
 
 
 def test_not_a_git_repo(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -289,6 +293,180 @@ def test_commit_reports_a_failing_hook(
     code = main(["--cwd", str(repo), "--commit", "--yes"])
     assert code == 1
     assert "hook-failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("hint", ["", "   ", "\n\t "])
+def test_blank_hint_is_rejected(hint: str, capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["--hint", hint, "--dry-run"])
+    assert code == 1
+    error = capsys.readouterr().err
+    assert "ai-commit: --hint must not be empty or whitespace." in error
+
+
+def test_invalid_type_is_rejected(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["--type", "feature", "--dry-run"])
+    assert code == 1
+    error = capsys.readouterr().err
+    assert "ai-commit:" in error
+    assert "--type" in error
+    assert "feature" in error
+    assert "feat" in error
+
+    code = main(["--type", "   ", "--dry-run"])
+    assert code == 1
+    assert "got '   '" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["", "   ", "api)", "(cli)", "api(v2)", "a\nb", "a\rb"],
+)
+def test_invalid_scope_is_rejected(scope: str, capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["--scope", scope, "--dry-run"])
+    assert code == 1
+    error = capsys.readouterr().err
+    assert "ai-commit:" in error
+    assert "--scope" in error
+    if scope.strip():
+        assert "parentheses or newlines" in error
+    else:
+        assert "empty or whitespace" in error
+
+
+def test_overlong_scope_is_rejected(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["--scope", "s" * 80, "--dry-run"])
+    assert code == 1
+    error = capsys.readouterr().err
+    assert "--scope" in error
+    assert "72" in error
+
+
+def test_dry_run_includes_hint_type_scope_and_no_body(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stage_source(repo, text="SOURCE_SENTINEL_9f3a = 1\n")
+    code = main(
+        [
+            "--cwd",
+            str(repo),
+            "--dry-run",
+            "--hint", "  callers need a bounded wait  ",
+            "--type",
+            " ReFactor ",
+            "--scope",
+            "  cli  ",
+            "--no-body",
+        ]
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    context = out.index("Context:\ncallers need a bounded wait")
+    diff = out.index("\nDiff:\n")
+    user = out.index("--- user ---")
+    assert user < context < diff
+    assert "SOURCE_SENTINEL_9f3a" in out
+    assert "type must be refactor" in out
+    assert "scope must be cli" in out
+    assert "output only a single subject line; do not include a body" in out
+    assert git(repo, "log", "--oneline", check=False).returncode != 0
+
+
+def test_flags_shape_the_request_and_the_printed_message(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _stage_source(repo)
+    capture: dict[str, object] = {}
+    patch_chat(
+        monkeypatch,
+        content="fix(api)!: add route\n\nExplain the route.\n",
+        capture=capture,
+    )
+    code = main(
+        [
+            "--cwd",
+            str(repo),
+            "--hint",
+            "callers need a stable health check",
+            "--type",
+            "Feat",
+            "--scope",
+            "cli",
+            "--no-body",
+        ]
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.out == "feat(cli)!: add route\n"
+    assert "health check" not in captured.out
+    assert "not usable" not in captured.err
+    body = capture["body"]
+    assert isinstance(body, dict)
+    system = body["messages"][0]["content"]
+    user = body["messages"][1]["content"]
+    assert "type must be feat" in system
+    assert "scope must be cli" in system
+    assert "single subject line" in system
+    assert "Context:\ncallers need a stable health check" in user
+    assert user.index("Context:") < user.index("Diff:")
+
+
+def test_type_and_scope_are_enforced_on_commit(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _stage_source(repo, name="widget.py")
+    patch_chat(monkeypatch, content="chore(other): add widget.\n\nTrack the widget module.\n")
+    code = main(
+        [
+            "--cwd",
+            str(repo),
+            "--commit",
+            "--yes",
+            "--type",
+            "fix",
+            "--scope",
+            "api v2",
+        ]
+    )
+    assert code == 0
+    logged = git(repo, "log", "-1", "--format=%B").stdout
+    assert logged.strip() == "fix(api v2): add widget\n\nTrack the widget module."
+    assert "fix(api v2): add widget" in capsys.readouterr().out
+
+
+def test_fallback_respects_type_scope_and_no_body(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _stage_source(repo, name="widget.py")
+    patch_chat(monkeypatch, content="Sorry, I cannot write that.")
+    code = main(
+        [
+            "--cwd",
+            str(repo),
+            "--type",
+            "fix",
+            "--scope",
+            "cli",
+            "--no-body",
+        ]
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "not usable" in captured.err
+    assert captured.out == "fix(cli): update files\n"
+    assert "widget.py" not in captured.out
+
+    patch_chat(monkeypatch, content="still not a commit message")
+    code = main(["--cwd", str(repo), "--type", "docs", "--scope", "readme"])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("docs(readme): update files\n\n")
+    assert "widget.py" in captured.out
 
 
 def test_default_model_and_host_when_env_is_unset(
