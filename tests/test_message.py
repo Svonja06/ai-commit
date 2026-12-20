@@ -90,3 +90,77 @@ def test_fallback_lists_paths_under_a_plain_subject() -> None:
     many = fallback_message([f"f{i}.py" for i in range(8)])
     assert "and 3 more" in many
     assert fallback_message([]) == "chore: update files\n"
+
+
+def test_no_body_drops_the_body_and_still_cleans_the_subject() -> None:
+    raw = "```\nFeat(API): Add route.\n\nExpose a simple health check.\n```"
+    assert clean_message(raw, no_body=True) == "feat(API): Add route\n"
+
+
+def test_forced_type_replaces_the_model_type_and_keeps_its_scope() -> None:
+    message = clean_message("fix(API): add route\n\nExplain the route.\n", commit_type="Feat")
+    assert message == "feat(API): add route\n\nExplain the route.\n"
+
+
+def test_forced_scope_replaces_the_model_scope() -> None:
+    message = clean_message("feat(api): add route\n\nExplain the route.\n", scope=" cli ")
+    assert message == "feat(cli): add route\n\nExplain the route.\n"
+    added = clean_message("feat: add route", scope="cli")
+    assert added == "feat(cli): add route\n"
+
+
+def test_forced_type_and_scope_keep_a_breaking_marker() -> None:
+    raw = "chore(other)!: tidy imports.\n\nGroup them.\n"
+    assert clean_message(raw, commit_type="refactor", scope="cli") == (
+        "refactor(cli)!: tidy imports\n\nGroup them.\n"
+    )
+
+
+def test_type_scope_and_no_body_together() -> None:
+    raw = "fix(api)!: add widget\n\nLonger explanation that must not be kept.\n"
+    assert clean_message(raw, no_body=True, commit_type="feat", scope="cli") == (
+        "feat(cli)!: add widget\n"
+    )
+
+
+def test_forced_scope_trims_the_subject_to_the_limit() -> None:
+    message = clean_message("fix(api): " + "word " * 40, scope="authentication")
+    assert message is not None
+    subject = message.splitlines()[0]
+    assert subject.startswith("fix(authentication): ")
+    assert len(subject) <= MAX_SUBJECT_LEN
+    assert "\n\n" not in message
+
+
+def test_long_requested_scope_stays_within_the_subject_limit() -> None:
+    scope = "s" * 57
+    message = clean_message("feat: add widget and more", commit_type="refactor", scope=scope)
+    assert message is not None
+    subject = message.splitlines()[0]
+    assert subject.startswith(f"refactor({scope}): ")
+    assert len(subject) <= MAX_SUBJECT_LEN
+
+
+def test_forced_scope_that_cannot_fit_is_unusable() -> None:
+    assert clean_message("feat: add a tiny thing", scope="s" * 80) is None
+
+
+def test_fallback_no_body_is_a_single_line() -> None:
+    assert fallback_message(["a.py", "b.py"], no_body=True) == "chore: update files\n"
+
+
+def test_fallback_uses_requested_type_and_scope() -> None:
+    message = fallback_message(["a.py"], commit_type="fix", scope="cli")
+    assert message == "fix(cli): update files\n\nUpdate a.py.\n"
+    single = fallback_message(["a.py", "b.py"], no_body=True, commit_type="Feat", scope=" CLI ")
+    assert single == "feat(CLI): update files\n"
+    assert "a.py" not in single
+
+
+def test_fallback_keeps_a_long_scope_inside_the_limit() -> None:
+    scope = "s" * 57
+    message = fallback_message(["a.py"], commit_type="refactor", scope=scope)
+    subject = message.splitlines()[0]
+    assert subject.startswith(f"refactor({scope}): ")
+    assert len(subject) <= MAX_SUBJECT_LEN
+    assert "a.py" in message

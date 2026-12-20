@@ -26,8 +26,27 @@ SYSTEM_PROMPT = (
 )
 
 
-def build_user_prompt(prepared: PreparedDiff) -> str:
-    """Build the user message: file summary, truncation note, and textual diff."""
+def build_system_prompt(
+    *,
+    no_body: bool = False,
+    commit_type: str | None = None,
+    scope: str | None = None,
+) -> str:
+    """Return the system prompt, plus type, scope, and subject-only constraints."""
+    if not no_body and commit_type is None and scope is None:
+        return SYSTEM_PROMPT
+    lines = ["Additional constraints:"]
+    if commit_type is not None:
+        lines.append(f"- type must be {commit_type}")
+    if scope is not None:
+        lines.append(f"- scope must be {scope}")
+    if no_body:
+        lines.append("- output only a single subject line; do not include a body")
+    return SYSTEM_PROMPT.rstrip() + "\n\n" + "\n".join(lines) + "\n"
+
+
+def build_user_prompt(prepared: PreparedDiff, *, hint: str | None = None) -> str:
+    """Build the user message: file summary, optional context, and textual diff."""
     lines = [
         "Staged files (lockfiles and binary files are listed as summaries):",
     ]
@@ -42,6 +61,10 @@ def build_user_prompt(prepared: PreparedDiff) -> str:
             f"{len(prepared.diff_text)} characters "
             f"(limit {prepared.max_chars}; {prepared.omitted_chars} characters omitted)."
         )
+    if hint is not None and hint.strip():
+        lines.append("")
+        lines.append("Context:")
+        lines.append(hint.strip())
     lines.append("")
     if prepared.diff_text.strip():
         lines.append("Diff:")
@@ -51,8 +74,15 @@ def build_user_prompt(prepared: PreparedDiff) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def format_dry_run(*, model: str, host: str, user_prompt: str) -> str:
+def format_dry_run(
+    *,
+    model: str,
+    host: str,
+    user_prompt: str,
+    system_prompt: str | None = None,
+) -> str:
     """Show the model, host, and the two prompt parts that would be sent."""
     prompt = user_prompt if user_prompt.endswith("\n") else user_prompt + "\n"
-    system = SYSTEM_PROMPT.rstrip() + "\n"
+    system_text = SYSTEM_PROMPT if system_prompt is None else system_prompt
+    system = system_text.rstrip() + "\n"
     return f"model: {model}\nhost: {host}\n\n--- system ---\n{system}\n--- user ---\n{prompt}"
