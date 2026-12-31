@@ -138,18 +138,43 @@ git config --global alias.aic '!ai-commit --commit'
 
 Then `git aic` and `git aic --yes` behave like `ai-commit --commit`.
 
-`prepare-commit-msg` hook that fills the message for a plain `git commit`. Merge commits, amends, and commits that already pass `-m` or `-F` are left alone:
+Install a `prepare-commit-msg` hook that fills the message for a plain `git commit`:
+
+```bash
+ai-commit hook install
+```
+
+The hook is written to the directory from `git rev-parse --git-path hooks`, so worktrees and `core.hooksPath` are honored. Merge commits, squash commits, amends, and commits that already pass `-m` or `-F` are left alone. If `ai-commit` or Ollama fails, the hook leaves the message file untouched and exits 0 so Git can continue.
+
+```bash
+ai-commit hook status
+ai-commit hook status --json
+ai-commit hook uninstall
+```
+
+`hook install` refuses to overwrite a `prepare-commit-msg` hook that it did not write. Pass `--force` to save that file as `prepare-commit-msg.bak` and install anyway. `hook uninstall` removes only a hook that contains the ai-commit marker, and restores the `.bak` file when one is present.
+
+To install the same hook by hand:
 
 ```sh
 #!/bin/sh
-# .git/hooks/prepare-commit-msg
+# ai-commit-prepare-commit-msg
+# Skip merge, squash, amend, and messages supplied with -m or -F.
 if [ -n "$2" ]; then
   exit 0
 fi
-ai-commit > "$1"
+msg_file=$1
+tmp="$msg_file.ai-commit.$$"
+if ai-commit >"$tmp"; then
+  if [ -s "$tmp" ]; then
+    cat "$tmp" >"$msg_file" || true
+  fi
+fi
+rm -f "$tmp"
+exit 0
 ```
 
-Make the hook executable (`chmod +x .git/hooks/prepare-commit-msg`). If Ollama is unreachable, the hook fails and Git stops the commit so you can write the message yourself.
+Make a hand-copied hook executable. Prefer `ai-commit hook install` so the marker, backup, and hooks path stay consistent.
 
 ## Privacy
 

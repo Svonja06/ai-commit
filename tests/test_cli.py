@@ -45,6 +45,7 @@ def test_module_help(tmp_path: Path) -> None:
     assert "--no-body" in result.stdout
     assert "--type" in result.stdout
     assert "--scope" in result.stdout
+    assert "hook" in result.stdout
 
 
 def test_not_a_git_repo(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
