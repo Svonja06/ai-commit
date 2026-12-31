@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from ai_commit.errors import AiCommitError
+from ai_commit.hook import format_status, hook_status, install_hook, uninstall_hook
 from ai_commit.message import COMMIT_TYPES, MAX_SUBJECT_LEN, clean_message, fallback_message
 from ai_commit.ollama import DEFAULT_HOST, DEFAULT_MODEL, DEFAULT_TIMEOUT, chat, normalize_host
 from ai_commit.prompt import build_system_prompt, build_user_prompt, format_dry_run
@@ -94,7 +95,50 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Repository directory (default: the current directory).",
     )
+    subparsers = parser.add_subparsers(dest="command")
+    hook_parser = subparsers.add_parser(
+        "hook",
+        help="Install, remove, or inspect the prepare-commit-msg hook.",
+    )
+    hook_sub = hook_parser.add_subparsers(dest="hook_command", required=True)
+
+    install_parser = hook_sub.add_parser(
+        "install",
+        help="Write the prepare-commit-msg hook into this repository.",
+    )
+    install_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace a hook that ai-commit did not install, after saving a backup.",
+    )
+    _add_hook_cwd(install_parser)
+
+    uninstall_parser = hook_sub.add_parser(
+        "uninstall",
+        help="Remove the ai-commit prepare-commit-msg hook.",
+    )
+    _add_hook_cwd(uninstall_parser)
+
+    status_parser = hook_sub.add_parser(
+        "status",
+        help="Report whether the ai-commit prepare-commit-msg hook is installed.",
+    )
+    status_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the status as JSON.",
+    )
+    _add_hook_cwd(status_parser)
     return parser
+
+
+def _add_hook_cwd(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--cwd",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Repository directory (default: the current directory).",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -110,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
             return code
         return 1
     try:
+        if getattr(args, "command", None) == "hook":
+            return run_hook(args)
         return run(args)
     except AiCommitError as exc:
         print(f"ai-commit: {exc}", file=sys.stderr)
@@ -117,6 +163,26 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("ai-commit: interrupted", file=sys.stderr)
         return 130
+
+
+def run_hook(args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd) if getattr(args, "cwd", None) is not None else Path.cwd()
+    if args.hook_command == "install":
+        path = install_hook(cwd, force=args.force)
+        _write_stdout(f"Installed prepare-commit-msg hook at {path}.")
+        return 0
+    if args.hook_command == "uninstall":
+        result = uninstall_hook(cwd)
+        if result == "not_installed":
+            _write_stdout("prepare-commit-msg hook is not installed.")
+        elif result == "restored":
+            _write_stdout("Removed the ai-commit hook and restored prepare-commit-msg.bak.")
+        else:
+            _write_stdout("Removed the ai-commit prepare-commit-msg hook.")
+        return 0
+    status, path = hook_status(cwd)
+    sys.stdout.write(format_status(status, path, as_json=args.json))
+    return 0
 
 
 def run(args: argparse.Namespace) -> int:

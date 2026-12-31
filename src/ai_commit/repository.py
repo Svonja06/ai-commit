@@ -37,6 +37,21 @@ def ensure_repository(cwd: Path) -> Path:
     return Path(root)
 
 
+def hooks_directory(cwd: Path) -> Path:
+    """Return the hooks directory Git will use, honoring worktrees and core.hooksPath.
+
+    ``git rev-parse --git-path hooks`` may return a path relative to ``cwd``.
+    """
+    ensure_repository(cwd)
+    raw = _run(["rev-parse", "--git-path", "hooks"], cwd).strip()
+    if not raw:
+        raise AiCommitError(f"Not a git repository: {cwd}")
+    path = Path(raw)
+    if not path.is_absolute():
+        path = cwd / path
+    return path
+
+
 def staged_changes(repo: Path) -> list[FileChange]:
     """Return staged file changes. Renames keep both paths."""
     raw = _run(["diff", "--staged", "-M", "--name-status", "-z"], repo)
